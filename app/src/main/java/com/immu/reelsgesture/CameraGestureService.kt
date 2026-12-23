@@ -26,6 +26,8 @@ import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
 import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarkerResult
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import kotlin.math.abs
+import kotlin.math.hypot
 
 class CameraGestureService : Service(), LifecycleOwner {
 
@@ -35,8 +37,22 @@ class CameraGestureService : Service(), LifecycleOwner {
 
     private lateinit var cameraExecutor: ExecutorService
     private var handLandmarker: HandLandmarker? = null
+
     private var lastActionTime = 0L
-    private val cooldownMs = 1200L
+    private val cooldownMs = 950L
+
+    // Swipe tracking
+    private var anchorX: Float? = null
+    private var anchorY: Float? = null
+    private var anchorTime = 0L
+    private val swipeThreshold = 0.17f
+    private val swipeMaxWindowMs = 600L
+
+    // Hold (Pause/Play) tracking
+    private var holdStartTime = 0L
+    private var holdTriggered = false
+    private val holdDurationMs = 700L
+    private val holdMoveTolerance = 0.06f
 
     override fun onCreate() {
         super.onCreate()
@@ -78,7 +94,7 @@ class CameraGestureService : Service(), LifecycleOwner {
 
         val notification: Notification = NotificationCompat.Builder(this, channelId)
             .setContentTitle("ReelsGesture Active")
-            .setContentText("Hand gestures: 1 finger = Next | 2 fingers = Prev | Open palm = Pause")
+            .setContentText("Swipe Up/Down/Left/Right | Hold Palm = Pause/Play")
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .setOngoing(true)
             .build()
@@ -136,14 +152,15 @@ class CameraGestureService : Service(), LifecycleOwner {
 
             val matrix = Matrix().apply {
                 postRotate(imageProxy.imageInfo.rotationDegrees.toFloat())
+                postScale(-1f, 1f) // Mirror front camera so Left/Right matches screen
             }
-            val rotatedBitmap = Bitmap.createBitmap(
+            val transformedBitmap = Bitmap.createBitmap(
                 bitmapBuffer, 0, 0,
                 bitmapBuffer.width, bitmapBuffer.height,
                 matrix, true
             )
 
-            val mpImage = BitmapImageBuilder(rotatedBitmap).build()
+            val mpImage = BitmapImageBuilder(transformedBitmap).build()
             handLandmarker?.detectAsync(mpImage, SystemClock.uptimeMillis())
         } catch (_: Exception) {
         } finally {
@@ -151,33 +168,86 @@ class CameraGestureService : Service(), LifecycleOwner {
         }
     }
 
+    private fun resetTracking() {
+        anchorX = null
+        anchorY = null
+        anchorTime = 0L
+        holdStartTime = 0L
+        holdTriggered = false
+    }
+
     private fun handleResult(result: HandLandmarkerResult) {
         val landmarksList = result.landmarks()
-        if (landmarksList.isEmpty()) return
+        if (landmarksList.isEmpty()) {
+            resetTracking()
+            return
+        }
 
         val now = System.currentTimeMillis()
         if (now - lastActionTime < cooldownMs) return
 
+        val accessibility = GestureAccessibilityService.instance ?: return
         val lm = landmarksList[0]
+
+        // Stable palm center landmark
+        val cx = lm[9].x()
+        val cy = lm[9].y()
+
+        // Open palm check for Hold (Pause/Play)
         val indexUp = lm[8].y() < lm[6].y()
         val middleUp = lm[12].y() < lm[10].y()
         val ringUp = lm[16].y() < lm[14].y()
         val pinkyUp = lm[20].y() < lm[18].y()
+        val isOpenPalm = indexUp && middleUp && ringUp && pinkyUp
 
-        val accessibility = GestureAccessibilityService.instance ?: return
+        if (anchorX == null || anchorY == null || (now - anchorTime > swipeMaxWindowMs && !isOpenPalm)) {
+            anchorX = cx
+            anchorY = cy
+            anchorTime = now
+            holdStartTime = if (isOpenPalm) now else 0L
+            return
+        }
 
-        when {
-            indexUp && middleUp && ringUp && pinkyUp -> {
+        val dx = cx - anchorX!!
+        val dy = cy - anchorY!!
+        val dist = hypot(dx, dy)
+
+        // 1. Directional Swipe Check (Up / Down / Left / Right)
+        if (dist >= swipeThreshold && (now - anchorTime <= swipeMaxWindowMs)) {
+            if (abs(dy) > abs(dx)) {
+                if (dy < 0) {
+                    accessibility.swipeUp()
+                } else {
+                    accessibility.swipeDown()
+                }
+            } else {
+                if (dx < 0) {
+                    accessibility.swipeLeft()
+                } else {
+                    accessibility.swipeRight()
+                }
+            }
+            lastActionTime = now
+            resetTracking()
+            return
+        }
+
+        // 2. Steady Open Palm Hold Check (Pause / Play)
+        if (isOpenPalm && dist < holdMoveTolerance) {
+            if (holdStartTime == 0L) {
+                holdStartTime = now
+            } else if (!holdTriggered && (now - holdStartTime >= holdDurationMs)) {
                 accessibility.tapCenter()
+                holdTriggered = true
                 lastActionTime = now
             }
-            indexUp && !middleUp && !ringUp && !pinkyUp -> {
-                accessibility.swipeUp()
-                lastActionTime = now
-            }
-            indexUp && middleUp && !ringUp && !pinkyUp -> {
-                accessibility.swipeDown()
-                lastActionTime = now
+        } else {
+            holdStartTime = 0L
+            holdTriggered = false
+            if (now - anchorTime > swipeMaxWindowMs) {
+                anchorX = cx
+                anchorY = cy
+                anchorTime = now
             }
         }
     }
