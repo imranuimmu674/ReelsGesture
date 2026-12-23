@@ -39,14 +39,26 @@ class CameraGestureService : Service(), LifecycleOwner {
     private var handLandmarker: HandLandmarker? = null
 
     private var lastActionTime = 0L
-    private val cooldownMs = 950L
+    private val cooldownMs = 1100L
+
+    // Return-hand lock: swipe mudinjadhum kai calm aagura varai next swipe block
+    private var waitForReset = false
+    private var lastX = 0f
+    private var lastY = 0f
+    private var stillStartTime = 0L
+    private val stillResetMs = 400L
+    private val stillTolerance = 0.035f
+
+    // Center active zone (Display area-kulla mattum work aagum)
+    private val minZone = 0.20f
+    private val maxZone = 0.80f
 
     // Swipe tracking
     private var anchorX: Float? = null
     private var anchorY: Float? = null
     private var anchorTime = 0L
-    private val swipeThreshold = 0.17f
-    private val swipeMaxWindowMs = 600L
+    private val swipeThreshold = 0.20f
+    private val swipeMaxWindowMs = 550L
 
     // Hold (Pause/Play) tracking
     private var holdStartTime = 0L
@@ -94,7 +106,7 @@ class CameraGestureService : Service(), LifecycleOwner {
 
         val notification: Notification = NotificationCompat.Builder(this, channelId)
             .setContentTitle("ReelsGesture Active")
-            .setContentText("Swipe Up/Down/Left/Right | Hold Palm = Pause/Play")
+            .setContentText("Center Zone: Swipe Up/Down/Left/Right | Hold Palm = Pause/Play")
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .setOngoing(true)
             .build()
@@ -152,7 +164,7 @@ class CameraGestureService : Service(), LifecycleOwner {
 
             val matrix = Matrix().apply {
                 postRotate(imageProxy.imageInfo.rotationDegrees.toFloat())
-                postScale(-1f, 1f) // Mirror front camera so Left/Right matches screen
+                postScale(-1f, 1f)
             }
             val transformedBitmap = Bitmap.createBitmap(
                 bitmapBuffer, 0, 0,
@@ -174,24 +186,53 @@ class CameraGestureService : Service(), LifecycleOwner {
         anchorTime = 0L
         holdStartTime = 0L
         holdTriggered = false
+        stillStartTime = 0L
     }
 
     private fun handleResult(result: HandLandmarkerResult) {
         val landmarksList = result.landmarks()
         if (landmarksList.isEmpty()) {
+            // Kai frame-la irundhu veliya pona unlock aagidum
+            waitForReset = false
             resetTracking()
             return
         }
 
         val now = System.currentTimeMillis()
-        if (now - lastActionTime < cooldownMs) return
-
         val accessibility = GestureAccessibilityService.instance ?: return
         val lm = landmarksList[0]
 
-        // Stable palm center landmark
         val cx = lm[9].x()
         val cy = lm[9].y()
+
+        // Display center zone-kulla illana ignore pannidu
+        val insideZone = cx in minZone..maxZone && cy in minZone..maxZone
+        if (!insideZone) {
+            waitForReset = false
+            resetTracking()
+            return
+        }
+
+        // Oru swipe mudinjadhum kai thirumbi settle aagura varai wait pannu
+        if (waitForReset) {
+            val moved = hypot(cx - lastX, cy - lastY)
+            lastX = cx
+            lastY = cy
+
+            if (moved < stillTolerance) {
+                if (stillStartTime == 0L) {
+                    stillStartTime = now
+                } else if (now - stillStartTime >= stillResetMs && now - lastActionTime >= cooldownMs) {
+                    waitForReset = false
+                    resetTracking()
+                }
+            } else {
+                stillStartTime = 0L
+            }
+            return
+        }
+
+        if (now - lastActionTime < cooldownMs) return
 
         // Open palm check for Hold (Pause/Play)
         val indexUp = lm[8].y() < lm[6].y()
@@ -228,6 +269,9 @@ class CameraGestureService : Service(), LifecycleOwner {
                 }
             }
             lastActionTime = now
+            waitForReset = true
+            lastX = cx
+            lastY = cy
             resetTracking()
             return
         }
@@ -240,6 +284,10 @@ class CameraGestureService : Service(), LifecycleOwner {
                 accessibility.tapCenter()
                 holdTriggered = true
                 lastActionTime = now
+                waitForReset = true
+                lastX = cx
+                lastY = cy
+                resetTracking()
             }
         } else {
             holdStartTime = 0L
