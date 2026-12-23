@@ -17,9 +17,7 @@ class GestureAccessibilityService : AccessibilityService() {
         instance = this
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Hand gesture triggers actions directly from CameraGestureService
-    }
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
 
     override fun onInterrupt() {}
 
@@ -29,29 +27,30 @@ class GestureAccessibilityService : AccessibilityService() {
     }
 
     fun swipeUp() {
-        val metrics = resources.displayMetrics
-        val x = metrics.widthPixels * 0.5f
-        val startY = metrics.heightPixels * 0.78f
-        val endY = metrics.heightPixels * 0.22f
-        performSwipe(x, startY, x, endY, 220L)
+        val m = resources.displayMetrics
+        performSwipe(m.widthPixels * 0.5f, m.heightPixels * 0.78f, m.widthPixels * 0.5f, m.heightPixels * 0.22f, 220L)
     }
 
     fun swipeDown() {
-        val metrics = resources.displayMetrics
-        val x = metrics.widthPixels * 0.5f
-        val startY = metrics.heightPixels * 0.22f
-        val endY = metrics.heightPixels * 0.78f
-        performSwipe(x, startY, x, endY, 220L)
+        val m = resources.displayMetrics
+        performSwipe(m.widthPixels * 0.5f, m.heightPixels * 0.22f, m.widthPixels * 0.5f, m.heightPixels * 0.78f, 220L)
+    }
+
+    fun swipeLeft() {
+        val m = resources.displayMetrics
+        performSwipe(m.widthPixels * 0.82f, m.heightPixels * 0.5f, m.widthPixels * 0.18f, m.heightPixels * 0.5f, 220L)
+    }
+
+    fun swipeRight() {
+        val m = resources.displayMetrics
+        performSwipe(m.widthPixels * 0.18f, m.heightPixels * 0.5f, m.widthPixels * 0.82f, m.heightPixels * 0.5f, 220L)
     }
 
     fun tapCenter() {
-        val metrics = resources.displayMetrics
-        val x = metrics.widthPixels * 0.5f
-        val y = metrics.heightPixels * 0.5f
-        val path = Path().apply { moveTo(x, y) }
+        val m = resources.displayMetrics
+        val path = Path().apply { moveTo(m.widthPixels * 0.5f, m.heightPixels * 0.5f) }
         val stroke = GestureDescription.StrokeDescription(path, 0, 80L)
-        val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        dispatchGesture(gesture, null, null)
+        dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 
     private fun performSwipe(startX: Float, startY: Float, endX: Float, endY: Float, duration: Long) {
@@ -60,7 +59,6 @@ class GestureAccessibilityService : AccessibilityService() {
             lineTo(endX, endY)
         }
         val stroke = GestureDescription.StrokeDescription(path, 0, duration)
-        val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        dispatchGesture(gesture, null, null)
+        dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 }
